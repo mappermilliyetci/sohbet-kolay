@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Sohbet</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;background:#0f3d3e;color:#f3f7f6;font:16px system-ui,sans-serif;overscroll-behavior:none;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+section{height:100%;max-width:600px;margin:auto;display:flex;flex-direction:column;gap:10px;padding:14px}
+[hidden]{display:none!important}
+input,button{font:inherit;min-height:48px;border:0;border-radius:14px;padding:0 14px}
+input{background:#f3f7f6;color:#0f3d3e;width:100%}
+button{background:#f2b134;color:#0f3d3e;font-weight:600}
+button.alt{background:#1d5a5b;color:#f3f7f6;text-align:left}
+h1,h2{margin:0}
+.list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;overscroll-behavior:contain}
+.list>*{flex-shrink:0}
+.msg{align-self:flex-start;max-width:82%;background:#1d5a5b;padding:8px 12px;border-radius:16px 16px 16px 2px;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.me{align-self:flex-end;background:#f2b134;color:#0f3d3e;border-radius:16px 16px 2px 16px}
+.msg small{display:block;opacity:.7;font-size:12px}
+.row{display:flex;gap:8px;align-items:center}
+label{display:flex;gap:10px;align-items:center;min-height:48px}
+label input{width:22px;min-height:22px}
+</style>
+</head>
+<body>
+<section id="auth">
+  <h1 style="margin-top:auto">Sohbet</h1>
+  <form id="authForm" style="display:flex;flex-direction:column;gap:10px">
+    <input id="code" placeholder="Davet kodu" hidden>
+    <input id="username" placeholder="Kullanıcı adı" minlength="2" maxlength="30" hidden>
+    <input id="email" type="email" placeholder="E-posta" required>
+    <input id="password" type="password" placeholder="Şifre (en az 8 karakter)" minlength="8" required>
+    <button id="submit">Giriş yap</button>
+  </form>
+  <button id="toggle" class="alt">Davet kodum var, kayıt ol</button>
+</section>
+
+<section id="home" hidden>
+  <div class="row"><h2 style="flex:1">Sohbetler</h2><button id="logout" class="alt">Çıkış</button></div>
+  <div id="rooms" class="list"></div>
+  <button id="new">Yeni sohbet</button>
+</section>
+
+<section id="picker" hidden>
+  <div class="row"><button class="alt back">Geri</button><h2>Kişi seç</h2></div>
+  <div id="people" class="list"></div>
+  <input id="groupName" placeholder="Grup adı (2+ kişi seçersen)" maxlength="60">
+  <button id="create">Sohbeti aç</button>
+</section>
+
+<section id="chat" hidden>
+  <div class="row"><button class="alt back">Geri</button><h2 id="title"></h2></div>
+  <div id="messages" class="list"></div>
+  <form id="sendForm" class="row">
+    <input id="text" placeholder="Mesaj yaz" maxlength="4000" autocomplete="off">
+    <button id="send">Gönder</button>
+  </form>
+</section>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.57.4/dist/umd/supabase.js"></script>
+<script>
+const sb = supabase.createClient('https://gnweszgratyenzlutzrn.supabase.co', 'sb_publishable_QQEdaySi39qZvN7Q3Mu9oQ_xJyWXEsa')
+const $ = id => document.getElementById(id)
+let me = null, names = {}, room = null, channel = null, limit = 50, signUp = false
+
+const show = id => document.querySelectorAll('section').forEach(s => s.hidden = s.id !== id)
+const el = (tag, text, cls) => { const e = document.createElement(tag); e.textContent = text; if (cls) e.className = cls; return e }
+const fail = error => { if (error) alert('Bir sorun oldu: ' + error.message); return !!error }
+
+$('toggle').onclick = () => {
+  signUp = !signUp
+  for (const id of ['code', 'username']) { $(id).hidden = !signUp; $(id).required = signUp }
+  $('submit').textContent = signUp ? 'Kayıt ol' : 'Giriş yap'
+  $('toggle').textContent = signUp ? 'Hesabım var, giriş yap' : 'Davet kodum var, kayıt ol'
+}
+
+$('authForm').onsubmit = async e => {
+  e.preventDefault()
+  $('submit').disabled = true
+  const email = $('email').value.trim(), password = $('password').value
+  const { error } = signUp
+    ? await sb.auth.signUp({ email, password, options: { data: {
+        username: $('username').value.trim(), invite_code: $('code').value.trim().toUpperCase() } } })
+    : await sb.auth.signInWithPassword({ email, password })
+  $('submit').disabled = false
+  if (error) alert(signUp
+    ? 'Kayıt olmadı. Davet kodunu kontrol et veya başka bir kullanıcı adı dene. (' + error.message + ')'
+    : 'Giriş olmadı. (' + error.message + ')')
+}
+$('logout').onclick = () => sb.auth.signOut()
+
+async function loadHome() {
+  const p = await sb.from('profiles').select('id,username')
+  if (fail(p.error)) return
+  names = Object.fromEntries(p.data.map(x => [x.id, x.username]))
+  const r = await sb.from('rooms').select('id,name,is_group,room_members(user_id)').order('created_at', { ascending: false })
+  if (fail(r.error)) return
+  $('rooms').replaceChildren(...r.data.map(x => {
+    const title = x.is_group ? (x.name || 'Grup') : names[x.room_members.find(m => m.user_id !== me)?.user_id] || 'Sohbet'
+    const b = el('button', title, 'alt')
+    b.onclick = () => openRoom(x.id, title)
+    return b
+  }))
+  if (!r.data.length) $('rooms').append(el('p', 'Henüz sohbet yok. "Yeni sohbet"e dokun.'))
+}
+
+function leave() {
+  if (channel) sb.removeChannel(channel)
+  channel = null; room = null
+}
+
+async function openRoom(id, title) {
+  leave()
+  room = id; limit = 50
+  $('title').textContent = title
+  $('messages').replaceChildren()
+  show('chat')
+  await sb.realtime.setAuth()
+  if (room !== id) return
+  channel = sb.channel('room:' + id, { config: { private: true } })
+    .on('broadcast', { event: 'messages' }, () => loadMessages())
+    .subscribe(status => { if (status === 'SUBSCRIBED') loadMessages() })
+  loadMessages()
+}
+
+async function loadMessages(older) {
+  const id = room
+  if (!id) return
+  const { data, error } = await sb.from('messages').select('id,body,sender_id,created_at')
+    .eq('room_id', id).order('created_at', { ascending: false }).limit(limit)
+  if (room !== id || fail(error)) return
+  const box = $('messages'), fromBottom = box.scrollHeight - box.scrollTop
+  const bottom = fromBottom - box.clientHeight < 80
+  box.replaceChildren(...data.reverse().map(m => {
+    const d = el('div', m.body, m.sender_id === me ? 'msg me' : 'msg')
+    const time = new Date(m.created_at).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })
+    d.append(el('small', (names[m.sender_id] || '') + ' ' + time))
+    return d
+  }))
+  if (data.length === limit) {
+    const b = el('button', 'Daha eski mesajlar', 'alt')
+    b.onclick = () => { limit += 50; loadMessages(true) }
+    box.prepend(b)
+  }
+  box.scrollTop = older || !bottom ? box.scrollHeight - fromBottom : box.scrollHeight
+}
+
+$('send').onpointerdown = e => e.preventDefault() // klavye kapanmasın
+$('sendForm').onsubmit = async e => {
+  e.preventDefault()
+  const body = $('text').value.trim()
+  if (!body) return
+  $('text').value = ''
+  const { error } = await sb.from('messages').insert({ room_id: room, sender_id: me, body })
+  if (fail(error)) $('text').value = body
+  else loadMessages()
+}
+
+$('new').onclick = async () => {
+  await loadHome()
+  $('people').replaceChildren(...Object.entries(names).filter(([id]) => id !== me).map(([id, name]) => {
+    const l = el('label', ''), c = document.createElement('input')
+    c.type = 'checkbox'; c.value = id
+    l.append(c, name)
+    return l
+  }))
+  if (!$('people').children.length) $('people').append(el('p', 'Henüz başka üye yok. Bir arkadaşına davet kodu ver.'))
+  $('groupName').value = ''
+  show('picker')
+}
+$('create').onclick = async () => {
+  const ids = [...document.querySelectorAll('#people input:checked')].map(c => c.value)
+  if (!ids.length) return alert('En az bir kişi seç')
+  const group = ids.length > 1, name = $('groupName').value.trim()
+  const { data, error } = await sb.rpc('create_room', { member_ids: ids, group_chat: group, room_name: group ? name || 'Grup' : null })
+  if (!fail(error)) openRoom(data, group ? name || 'Grup' : names[ids[0]])
+}
+document.querySelectorAll('.back').forEach(b => b.onclick = () => { leave(); show('home'); loadHome() })
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !me) return
+  room ? loadMessages() : loadHome()
+})
+
+sb.auth.onAuthStateChange((_event, session) => setTimeout(() => {
+  const id = session?.user.id || null
+  if (id === me) return
+  me = id
+  leave()
+  show(me ? 'home' : 'auth')
+  if (me) loadHome()
+}))
+</script>
+</body>
+</html>
